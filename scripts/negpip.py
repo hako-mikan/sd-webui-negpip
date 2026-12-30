@@ -253,7 +253,7 @@ class Script(modules.scripts.Script):
                 try:
                     with torch.inference_mode():
                         engine(input)
-                except RuntimeError:
+                except NotImplementedError:
                     pass
             tokenizer = tokenize_wrapper(engine)
             if "flux" in str(type(p.sd_model.forge_objects.unet.model.diffusion_model)):
