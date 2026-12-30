@@ -31,6 +31,7 @@ import modules
 from modules import prompt_parser, devices
 from modules import shared
 from modules.script_callbacks import CFGDenoiserParams, on_cfg_denoiser, on_ui_settings
+from scripts.negpip_vgate import InPlace, Unknown
 
 debug = False
 debug_p = False
@@ -38,6 +39,9 @@ debug_arch = os.environ.get("NEGPIP_DEBUG", "") == "1"
 
 OPT_ACT = "negpip_active"
 OPT_HIDE = "negpip_hide"
+OPT_INPLACE = "negpip_inplace"
+OPT_POSITIVE = "negpip_positive"
+INPLACE_INFO = "NegPiP In Place"
 
 NEGPIP_T = "customscript/negpip.py/txt2img/Active/value"
 NEGPIP_I = "customscript/negpip.py/img2img/Active/value"
@@ -83,6 +87,11 @@ MOSS_TAIL = 7
 # negpip_strength(). Applying it through the emphasis instead does not work:
 # "Original" renormalises the mean afterwards and cancels most of the weight
 LLM_MODELS = ("ZImage", "Anima", "Krea", "MOSS")
+
+# where the words can stay in the prompt and have only their value vectors changed, see
+# negpip_vgate.py. What follows about these three is the way before that, which is still
+# there as a setting. Krea2 keeps it
+INPLACE_MODELS = ("ZImage", "Anima", "MOSS")
 
 # Z-Image keeps the chat template in its conditioning, and the first token of the
 # The first Qwen3 hidden state is an attention sink with a norm about 25x the
@@ -169,6 +178,7 @@ class Script(modules.scripts.Script):
         self.enable_rp_latent = False
 
         self.hooked_modules = []
+        self.inplace = None
         
     def title(self):
         return "NegPiP"
@@ -207,6 +217,8 @@ class Script(modules.scripts.Script):
         return [active]
 
     def process_batch(self, p, active,**kwargs):
+        # what an interrupted generation left behind
+        if getattr(self, "inplace", None) is not None: self.inplace.remove()
         self.__init__()
         flag = False
 
@@ -254,6 +266,11 @@ class Script(modules.scripts.Script):
             tokenizer = tokenize_wrapper(engine)
             if "flux" in str(type(p.sd_model.forge_objects.unet.model.diffusion_model)):
                 self.modeltype = modeltype = "flux"
+
+            if modeltype in INPLACE_MODELS:
+                p.extra_generation_params.pop(INPLACE_INFO, None)
+                if self.weigh_in_place(p, engine):
+                    return
 
         else:
             tokenizer = tokenize_wrapper(shared.sd_model.conditioner.embedders[0] if self.isxl else shared.sd_model.cond_stage_model)
@@ -457,14 +474,60 @@ class Script(modules.scripts.Script):
             self.handle = True
             hook_target(self, current_diffusion_model(p.sd_model))
 
+        if self.modeltype in INPLACE_MODELS: p.extra_generation_params[INPLACE_INFO] = False
         print(f"NegPiP enable, Positive:{self.conds_all[0][0][1][0][2]},Negative:{self.unconds_all[0][0][1][0][2]}")
 
         p.extra_generation_params.update({
             "NegPiP Active":active,
         })
 
+    def weigh_in_place(self, p, engine):
+        """Leave the words in the prompt and change the value vectors of their tokens.
+        Returns whether that is settled, otherwise the words are appended as before."""
+        if not getattr(shared.opts, OPT_INPLACE, True):
+            return False
+        # with regions the prompt is cut up by Regional Prompter, which knows the other way
+        if self.rpscript is not None and getattr(self.rpscript, "active", False):
+            return False
+
+        inplace = InPlace(self.modeltype, engine, getattr(shared.opts, OPT_POSITIVE, True))
+        steps = (p.steps, None)
+        hr_steps = (p.steps, getattr(p, "hr_second_pass_steps", 0) or p.steps)
+        try:
+            prompts = inplace.read(p.prompts, True, False, steps)
+            negatives = inplace.read(p.negative_prompts, False, False, steps)
+            hr_prompts = inplace.read(p.hr_prompts, True, True, hr_steps) if self.hrp else None
+            hr_negatives = inplace.read(p.hr_negative_prompts, False, True, hr_steps) if self.hrn else None
+        except (Unknown, ImportError, AttributeError) as e:
+            print(f"NegPiP: the words are appended to the prompt, their place in it is not known ({e})")
+            return False
+
+        if not inplace.wanted:
+            self.active = False
+            return True
+
+        p.prompts[:], p.negative_prompts[:] = prompts, negatives
+        if hr_prompts: p.hr_prompts[:] = hr_prompts
+        if hr_negatives: p.hr_negative_prompts[:] = hr_negatives
+        resetpcache(p)
+
+        self.inplace = inplace
+        inplace.install(diffusion_model_of(p.sd_model))
+        if not hasattr(self,"negpip_dr_callbacks"):
+            self.negpip_dr_callbacks = on_cfg_denoiser(self.denoiser_callback)
+
+        print(f"NegPiP enable, Positive:{inplace.count.get(True, 0)},Negative:{inplace.count.get(False, 0)}")
+        p.extra_generation_params.update({
+            "NegPiP Active": True,
+            INPLACE_INFO: True,
+        })
+        return True
+
     def postprocess(self, p, processed, *args):
         unload(self,p)
+        if getattr(self, "inplace", None) is not None:
+            self.inplace.remove()
+            self.inplace = None
         self.conds_all = None
         self.unconds_all = None
        
@@ -478,6 +541,13 @@ class Script(modules.scripts.Script):
             # middle of a generation, the new model has to be hooked as well (#64)
             if getattr(self, "handle", None) is not None:
                 hook_target(self, current_diffusion_model())
+
+            if self.inplace is not None:
+                # another checkpoint of the same kind for the hires pass is hooked as well
+                if MODELTYPE_FROM_CLASS.get(type(shared.sd_model).__name__) == self.modeltype:
+                    self.inplace.install(diffusion_model_of(shared.sd_model))
+                self.inplace.on_step(params.text_cond, params.text_uncond, params.sampling_step, self.hr)
+                return
 
             self.latenti = 0 
 
@@ -560,6 +630,10 @@ def current_diffusion_model(sd_model=None):
     if forge:
         return sd_model.forge_objects.unet.model
     return getattr(getattr(sd_model, "model", None), "diffusion_model", None)
+
+def diffusion_model_of(sd_model):
+    model = current_diffusion_model(sd_model)
+    return getattr(model, "diffusion_model", model)
 
 def hook_model(self, module, remove=False):
     if module is None:
@@ -865,11 +939,15 @@ def ext_on_ui_settings():
     negpip_options = [
         (OPT_HIDE, False, "Hide in Txt2Img/Img2Img tab(Reload UI required)"),
         (OPT_ACT, True, "Active(Effective when Hide is Checked)",),
+        (OPT_INPLACE, True, "Anima, Z-Image and MOSS-Image: leave the words in the prompt and change their weight there (off: append them to it, as before December 2026)"),
+        (OPT_POSITIVE, True, "Z-Image and MOSS-Image: positive weights such as (word:1.3) work as well (not with the setting above off)"),
     ]
     section = ('negpip', "NegPiP")
 
     for cur_setting_name, *option_info in negpip_options:
-        shared.opts.add_option(cur_setting_name, shared.OptionInfo(*option_info, section=section))
+        info = shared.OptionInfo(*option_info, section=section)
+        if cur_setting_name == OPT_INPLACE: info.infotext = INPLACE_INFO
+        shared.opts.add_option(cur_setting_name, info)
 
 on_ui_settings(ext_on_ui_settings)
 

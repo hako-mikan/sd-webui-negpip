@@ -7,6 +7,11 @@
 
 在 SD WebUI 中允许使用反向咒语（提示词）
 
+## 更新 2026.12.30.2200(JST)
+- 在 Anima、Z-Image 和 MOSS-Image 上，词语现在保留在提示词中，只改变其权重。写入多个负向词时画面不再崩坏 (#78, #79)。相同的提示词会得到与之前不同的图像，[详细](#animaz-image-和-moss-image)
+- 在 Z-Image 和 MOSS-Image 上，`(word:1.3)` 这样的正权重也会生效
+- 在这三个模型上，写在反向咒语中的负权重现在会生效（之前会被忽略）
+
 ## 更新 2026.10.25.0000(JST)
 - 支持 Forge NEO 的 MOSS-Image
 - 修复较新的 Forge NEO 文本编码器下出现 `'Qwen06Engine' object has no attribute 'tokenize_line'` 错误的问题 (#73, #74)
@@ -25,7 +30,12 @@
 
 在 **Krea2 上权重不起作用**，只有正负号有效：`-0.01` 和 `-10` 会得到相同的图像。Krea2 是 single stream 模型，NegPiP 的 token 与图像 token 处在同一条残差流中，而每个 block 的开头都会对整条流做一次 RMS norm。施加在 value 上的缩放在下一个 block 看到它之前就被归一化掉了，只剩下方向。在 Krea2 上请把它当作开关使用。
 
-在 **MOSS-Image** 上权重作为强度起作用，尺度与基于 CLIP 的模型相同：`-1` 左右即可消除目标，从 `-3` 左右开始，变化的就不只是该元素而是整张图像。
+#### Anima、Z-Image 和 MOSS-Image
+在这些模型上（仅限 Forge NEO），`(word:-1)` 会保留在提示词中的原位置，只反转该词对画面的作用。通常 `-1` 就足够了。模型自行画出的元素可以消除，但提示词其他部分明确要求的元素无法消除。
+
+- Z-Image 和 MOSS-Image 本来会忽略强调语法，但在 NegPiP 启用时，可以用 `(word:1.3)` 加强、用 `(word:0.5)` 减弱某个词。Anima 自带强调功能。
+- Settings > NegPiP 中分别有对应的开关。关闭第一个后，会恢复为之前的方式（将词语单独编码后附加到提示词末尾），得到与旧版本相同的图像。
+- 使用 Regional Prompter 划分区域且其自带的 NegPiP 关闭时，使用之前的方式。
 
 这是根据“gothic dress”的提示创建的。尽管在否定提示中包含了`(black:1.8)`，但它仍然是黑色的。要完全消除`gothic`一词的黑色似乎是不可能的。
 

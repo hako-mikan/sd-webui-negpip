@@ -7,6 +7,11 @@
 
 Extension for Stable Diffusion web-ui enables negative prompt in prompt
 
+## Update 2026.12.30.2200(JST)
+- on Anima, Z-Image and MOSS-Image the words now stay in the prompt and only their weight is changed there. Several negative words no longer break the picture (#78, #79). The same prompt gives a different picture than before, [Detail](#anima-z-image-and-moss-image)
+- on Z-Image and MOSS-Image positive weights such as `(word:1.3)` work as well
+- on these three models negative weights in the negative prompt are now used, they had no effect before
+
 ## Update 2026.10.25.0000(JST)
 - support MOSS-Image in Forge NEO
 - fix the error with the text encoders of recent Forge NEO (`'Qwen06Engine' object has no attribute 'tokenize_line'`, #73, #74)
@@ -45,9 +50,12 @@ block starts with an RMS norm over that stream. Whatever scale is put on the
 value vectors is normalised away again before the next block sees it, leaving
 only the direction. Use it as a switch there.
 
-On **MOSS-Image** the weight works as a strength, on the same scale as the CLIP
-based models: around `-1` already removes the target, and from about `-3` the
-whole picture starts to change rather than just that element.
+#### Anima, Z-Image and MOSS-Image
+On these models (Forge NEO only) `(word:-1)` stays where it is in the prompt, and only what it adds to the picture is turned around. `-1` is usually enough. A word can be removed when the model draws it on its own account, but not when another part of the prompt asks for it.
+
+- On Z-Image and MOSS-Image, which ignore emphasis otherwise, `(word:1.3)` strengthens a word and `(word:0.5)` weakens it while NegPiP is active. Anima has an emphasis of its own.
+- Settings > NegPiP has a switch for each of the two. Turn the first one off to get the pictures of the previous version, where the words were encoded on their own and appended to the prompt.
+- When Regional Prompter divides the picture and its own NegPiP is off, the previous way is used.
 
 This was created with the prompt "gothic dress". Despite including `(black:1.8)` in the negative prompt, it's still black. It seems impossible to completely eliminate the blackness of word `gothic`.
 
